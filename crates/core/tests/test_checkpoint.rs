@@ -1,4 +1,4 @@
-use bdk_core::CheckPoint;
+use bdk_core::{CheckPoint};
 use bdk_testenv::{block_id, hash};
 use bitcoin::BlockHash;
 
@@ -54,4 +54,92 @@ fn checkpoint_destruction_is_sound() {
         cp = cp.push(height, hash).unwrap();
     }
     assert_eq!(cp.iter().count() as u32, end);
+}
+
+/// Test the cumulative XOR functionality for checkpoint chains.
+#[test]
+fn checkpoint_cumulative_xor() {
+    let genesis_hash = hash!("genesis");
+    let block1_hash = hash!("block1");
+    let block2_hash = hash!("block2");
+    
+    // Test 1: Single checkpoint (genesis)
+    let genesis_cp = CheckPoint::new(0, genesis_hash);
+    assert_eq!(genesis_cp.cumulative_hash_xor(), genesis_hash);
+    
+    // Test 2: Chain construction with push
+    let chain1 = genesis_cp.clone()
+        .push(1, block1_hash).unwrap()
+        .push(2, block2_hash).unwrap();
+    
+    // Test 3: Different construction path for same blocks
+    let chain2 = CheckPoint::from_blocks([
+        (0, genesis_hash),
+        (1, block1_hash), 
+        (2, block2_hash)
+    ]).unwrap();
+    
+    // Test 4: Same sparse chains should have same XOR
+    assert_eq!(chain1.cumulative_hash_xor(), chain2.cumulative_hash_xor());
+    
+    // Test 5: Equality comparison should be fast now
+    assert_eq!(chain1, chain2);
+    
+    // Test 6: Different chains should have different XOR
+    let different_chain = CheckPoint::from_blocks([
+        (0, genesis_hash),
+        (1, block1_hash), 
+        (2, hash!("different_block2"))
+    ]).unwrap();
+    
+    assert_ne!(chain1.cumulative_hash_xor(), different_chain.cumulative_hash_xor());
+    assert_ne!(chain1, different_chain);
+    
+}
+
+/// Test XOR behavior during insert operations
+#[test]
+fn checkpoint_xor_during_insert() {
+    let genesis_hash: BlockHash = hash!("genesis");
+    let block5_hash: BlockHash = hash!("block5");
+    let block10_hash: BlockHash = hash!("block10");
+    let block7_hash: BlockHash = hash!("block7");
+
+    
+    // Create a sparse chain: genesis -> block5 -> block10
+    let original_chain = CheckPoint::from_blocks([
+        (0, genesis_hash),
+        (5, block5_hash),
+        (10, block10_hash)
+    ]).unwrap();
+    
+    // Insert block7 in the middle
+    let new_chain = original_chain.clone().insert(7, block7_hash);
+    
+        // The new chain should have all 4 blocks, verify by comparing with expected chain
+    let expected_chain = CheckPoint::from_blocks([
+        (0, genesis_hash),
+        (5, block5_hash),
+        (7, block7_hash),
+        (10, block10_hash)
+    ]).unwrap();
+    
+    assert_eq!(new_chain.cumulative_hash_xor(), expected_chain.cumulative_hash_xor());
+    assert_eq!(new_chain, expected_chain);
+    
+    // Test conflict case - replace block10 with a different hash
+    let conflict_hash: BlockHash = hash!("conflict_block10");
+    let conflict_chain = original_chain.insert(10, conflict_hash);
+    
+    // Expected chain after conflict: genesis -> block5 -> conflict_block10
+    // (original block10 is removed due to conflict)
+    let expected_conflict_chain = CheckPoint::from_blocks([
+        (0, genesis_hash),
+        (5, block5_hash),
+        (10, conflict_hash)
+    ]).unwrap();
+    
+    assert_eq!(conflict_chain.cumulative_hash_xor(), expected_conflict_chain.cumulative_hash_xor());
+    assert_eq!(conflict_chain, expected_conflict_chain);
+
 }

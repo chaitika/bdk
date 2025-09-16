@@ -2,7 +2,7 @@ use core::fmt;
 use core::ops::RangeBounds;
 
 use alloc::sync::Arc;
-use bitcoin::{block::Header, BlockHash};
+use bitcoin::{block::Header, BlockHash, hashes::Hash};
 
 use crate::BlockId;
 
@@ -28,6 +28,8 @@ struct CPInner<D> {
     data: D,
     /// Previous checkpoint (if any).
     prev: Option<Arc<CPInner<D>>>,
+    /// Cumulative XOR of all block hashes up to and including this one.
+    cumulative_hash_xor: BlockHash,
 }
 
 /// When a `CPInner` is dropped we need to go back down the chain and manually remove any
@@ -82,11 +84,25 @@ impl ToBlockHash for Header {
     }
 }
 
+/// Helper function to XOR two BlockHash values.
+fn xor_block_hashes(lhs: BlockHash, rhs: BlockHash) -> BlockHash {
+    let lhs_bytes: &[u8; 32] = lhs.as_ref();
+    let rhs_bytes: &[u8; 32] = rhs.as_ref();
+    let mut result = [0u8; 32];
+    
+    for i in 0..32 {
+        result[i] = lhs_bytes[i] ^ rhs_bytes[i];
+    }
+    
+    BlockHash::from_byte_array(result)
+}
+
 impl<D> PartialEq for CheckPoint<D> {
     fn eq(&self, other: &Self) -> bool {
-        let self_cps = self.iter().map(|cp| cp.block_id());
-        let other_cps = other.iter().map(|cp| cp.block_id());
-        self_cps.eq(other_cps)
+        self.eq_ptr(other)
+            || self.height() == other.height()
+                && self.hash() == other.hash()
+                && self.cumulative_hash_xor() == other.cumulative_hash_xor()
     }
 }
 
@@ -188,6 +204,12 @@ impl<D> CheckPoint<D> {
     pub fn eq_ptr(&self, other: &Self) -> bool {
         Arc::as_ptr(&self.0) == Arc::as_ptr(&other.0)
     }
+
+    /// Get the cumulative XOR of all block hashes in this checkpoint chain.
+    /// This provides an O(1) fingerprint of all blocks in the sparse chain.
+    pub fn cumulative_hash_xor(&self) -> BlockHash {
+        self.0.cumulative_hash_xor
+    }
 }
 
 // Methods where `D: ToBlockHash`
@@ -205,6 +227,7 @@ where
             },
             data,
             prev: None,
+            cumulative_hash_xor: data.to_blockhash(),
         }))
     }
 
@@ -279,6 +302,7 @@ where
     /// one you are pushing on to.
     pub fn push(self, height: u32, data: D) -> Result<Self, Self> {
         if self.height() < height {
+            let cumulative_xor = xor_block_hashes(self.0.cumulative_hash_xor, data.to_blockhash());
             Ok(Self(Arc::new(CPInner {
                 block_id: BlockId {
                     height,
@@ -286,6 +310,7 @@ where
                 },
                 data,
                 prev: Some(self.0),
+                cumulative_hash_xor: cumulative_xor,
             })))
         } else {
             Err(self)
